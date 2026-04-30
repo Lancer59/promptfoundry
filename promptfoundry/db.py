@@ -261,3 +261,47 @@ async def fetch_logs(db_path: str, prompt_name: Optional[str] = None, limit: int
             ) as cur:
                 rows = await cur.fetchall()
         return [dict(r) for r in rows]
+
+
+async def export_prompts(db_path: str) -> dict:
+    """Export all active prompt versions as {name: content}."""
+    async with aiosqlite.connect(db_path) as db:
+        db.row_factory = aiosqlite.Row
+        async with db.execute(
+            """
+            SELECT p.name, pv.content
+            FROM prompt_versions pv
+            JOIN prompts p ON p.id = pv.prompt_id
+            WHERE pv.is_active = 1
+            ORDER BY p.name
+            """
+        ) as cur:
+            rows = await cur.fetchall()
+            return {row["name"]: row["content"] for row in rows}
+
+
+async def import_prompts(db_path: str, data: dict, imported_by: str = "import") -> dict:
+    """
+    Import prompts from {name: content} dict.
+    Creates a new version for each prompt and sets it active.
+    Returns {"created": [...], "updated": [...]} summary.
+    """
+    created = []
+    updated = []
+    for name, content in data.items():
+        # Check if prompt already exists
+        async with aiosqlite.connect(db_path) as db:
+            async with db.execute(
+                "SELECT id FROM prompts WHERE name = ?", (name,)
+            ) as cur:
+                row = await cur.fetchone()
+            exists = row is not None
+
+        await create_version(db_path, name, content, imported_by, None, set_active=True)
+
+        if exists:
+            updated.append(name)
+        else:
+            created.append(name)
+
+    return {"created": created, "updated": updated}

@@ -3,9 +3,10 @@ FastAPI router for the PromptFoundry UI.
 All routes are relative — mount at any prefix with app.mount().
 """
 
+import json
 from typing import Optional, TYPE_CHECKING
-from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi import APIRouter, Form, Request, UploadFile, File
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 
 from ..db import (
     fetch_all_prompts,
@@ -15,6 +16,8 @@ from ..db import (
     set_active_version,
     soft_delete_prompt,
     fetch_logs,
+    export_prompts,
+    import_prompts,
 )
 from .templates import (
     prompt_list,
@@ -197,6 +200,100 @@ def build_router(manager: "PromptManager") -> APIRouter:
     async def ab_test(name: str, request: Request):
         versions = await fetch_prompt_versions(manager.db_path, name)
         return HTMLResponse(ab_test_page(name, versions, manager.protected_mode, manager.has_llm, _base(request)))
+
+    # ------------------------------------------------------------------
+    # Export as JSON
+    # ------------------------------------------------------------------
+
+    @router.get("/export")
+    async def export_json():
+        data = await export_prompts(manager.db_path)
+        content = json.dumps(data, indent=2, ensure_ascii=False)
+        return StreamingResponse(
+            iter([content]),
+            media_type="application/json",
+            headers={"Content-Disposition": "attachment; filename=prompts.json"},
+        )
+
+    # ------------------------------------------------------------------
+    # Import from JSON
+    # ------------------------------------------------------------------
+
+    @router.get("/import", response_class=HTMLResponse)
+    async def import_form(request: Request):
+        base = _base(request)
+        body = f"""
+<h1>Import Prompts</h1>
+<div class="card">
+  <p class="text-muted" style="margin-bottom:16px;">
+    Upload a JSON file in the format <code>{{"prompt_name": "prompt content", ...}}</code>.
+    Each prompt will be imported as a new version and set active.
+    Existing prompts are not overwritten — a new version is created instead.
+  </p>
+  <form method="post" action="{base}/import" enctype="multipart/form-data">
+    <div class="form-group">
+      <label for="imported_by">Imported By</label>
+      <input type="text" id="imported_by" name="imported_by" placeholder="your name or team">
+    </div>
+    <div class="form-group">
+      <label for="file">JSON File</label>
+      <input type="file" id="file" name="file" accept=".json"
+             style="background:#0f1117;border:1px solid #2d3148;border-radius:6px;color:#e2e8f0;padding:8px 12px;width:100%;">
+    </div>
+    <div class="flex">
+      <button type="submit" class="btn btn-primary">Import</button>
+      <a href="{base}/list" class="btn btn-ghost">Cancel</a>
+    </div>
+  </form>
+</div>"""
+        from .templates import _layout
+        return HTMLResponse(_layout("Import Prompts", body, manager.protected_mode, base))
+
+    @router.post("/import", response_class=HTMLResponse)
+    async def import_json(
+        request: Request,
+        file: UploadFile = File(...),
+        imported_by: str = Form("import"),
+    ):
+        base = _base(request)
+        raw = await file.read()
+        try:
+            data = json.loads(raw)
+            if not isinstance(data, dict):
+                raise ValueError("JSON must be an object at the top level.")
+            # Validate all values are strings
+            bad = [k for k, v in data.items() if not isinstance(v, str)]
+            if bad:
+                raise ValueError(f"All values must be strings. Bad keys: {', '.join(bad)}")
+        except (json.JSONDecodeError, ValueError) as exc:
+            from .templates import _layout
+            body = f"""<h1>Import Prompts</h1>
+<div class="error">Invalid JSON: {str(exc)}</div>
+<a href="{base}/import" class="btn btn-ghost">← Try Again</a>"""
+            return HTMLResponse(_layout("Import Prompts", body, manager.protected_mode, base), status_code=400)
+
+        result = await import_prompts(manager.db_path, data, imported_by=imported_by)
+
+        # Invalidate cache for all imported prompts
+        for name in data:
+            manager.cache.invalidate(name)
+
+        from .templates import _layout
+        created_list = "".join(f"<li>{n}</li>" for n in result["created"]) or "<li>none</li>"
+        updated_list = "".join(f"<li>{n}</li>" for n in result["updated"]) or "<li>none</li>"
+        body = f"""
+<h1>Import Complete</h1>
+<div class="card">
+  <h2>Created ({len(result['created'])})</h2>
+  <ul style="padding-left:20px;color:#9ae6b4;">{created_list}</ul>
+  <h2 style="margin-top:16px;">Updated ({len(result['updated'])})</h2>
+  <ul style="padding-left:20px;color:#fbd38d;">{updated_list}</ul>
+</div>
+<div class="flex mt-16">
+  <a href="{base}/list" class="btn btn-primary">View All Prompts</a>
+  <a href="{base}/import" class="btn btn-ghost">Import More</a>
+</div>"""
+        return HTMLResponse(_layout("Import Complete", body, manager.protected_mode, base))
 
     # ------------------------------------------------------------------
     # Logs

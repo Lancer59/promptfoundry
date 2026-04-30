@@ -105,7 +105,11 @@ def prompt_list(prompts: list[dict], protected: bool, base: str) -> str:
     body = f"""
 <div class="flex" style="margin-bottom:20px;">
   <h1 style="margin:0;">Prompts</h1>
-  <a href="{base}/edit/__new__" class="btn btn-primary" style="margin-left:auto;">+ New Prompt</a>
+  <div style="margin-left:auto;" class="flex">
+    <a href="{base}/import" class="btn btn-ghost">⬆ Import JSON</a>
+    <a href="{base}/export" class="btn btn-ghost">⬇ Export JSON</a>
+    <a href="{base}/edit/__new__" class="btn btn-primary">+ New Prompt</a>
+  </div>
 </div>
 <div class="card" style="padding:0;overflow:hidden;">
 <table>
