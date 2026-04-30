@@ -5,7 +5,7 @@ Runtime prompt control for production apps. Change a prompt in the UI, see it re
 ## Install
 
 ```bash
-pip install -e ".[server]"
+pip install promptfoundry
 ```
 
 ## Quick Start
